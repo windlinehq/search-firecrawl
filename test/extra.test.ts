@@ -33,3 +33,11 @@ test("keyless search omits auth and crawl requires a key", async () => {
   await expect(extra.execute(input, defaults, client, AbortSignal.timeout(500))).rejects.toThrow("API key");
   expect(seen).toHaveLength(1);
 });
+
+test("crawl sends the configured page default when omitted", async () => {
+  const { client, seen } = fakeApi((path) => path === "/crawl" ? { id: "job" } : {
+    status: "completed", data: [{ metadata: { sourceURL: "https://a.test" }, markdown: "Hello" }],
+  });
+  await extra.execute({ url: "https://a.test" }, { ...defaults, defaultCrawlPages: 3 }, client, AbortSignal.timeout(500));
+  expect(seen[0]?.body.limit).toBe(3);
+});

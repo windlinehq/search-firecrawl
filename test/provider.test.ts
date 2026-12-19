@@ -100,3 +100,13 @@ test("web_fetch reports a page with no markdown as a failure", async () => {
   expect(r.isError).toBe(true);
   expect(textOf(r)).toContain("https://c.test: no content");
 });
+
+test("web_search uses domain defaults unless the caller supplies filters", async () => {
+  const { client, seen } = fakeApi(() => ({ data: { web: [hit] } }));
+  const tool = searchTool(client, { includeDomains: ["example.org"] });
+  await tool.invoke({ query: "topic" });
+  expect(seen[0]?.body).toHaveProperty("includeDomains", ["example.org"]);
+  await tool.invoke({ query: "topic", excludeDomains: ["skip.test"] });
+  expect(seen[1]?.body).toHaveProperty("excludeDomains", ["skip.test"]);
+  expect(seen[1]?.body).not.toHaveProperty("includeDomains");
+});

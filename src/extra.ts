@@ -12,13 +12,14 @@ export const extra: Definition = {
   name: "web_crawl",
   tags: ["crawl", "website", "links", "documentation", "markdown"],
   description:
-    "Crawl linked pages on one site with Firecrawl. Requires a key. Defaults to 5 pages. Each page may consume credits.",
+    "Crawl linked pages on one site with Firecrawl. Requires a key. Each page may consume credits.",
   required: ["url"],
   properties: {
     url: { type: "string", pattern: "^https?://[^\\s]+$", maxLength: 8192 },
     limit: { type: "integer", minimum: 1, maximum: 10 },
   },
-  async execute({ url, limit = 5, maxCharacters }, config, http, signal) {
+  async execute({ url, limit: requested, maxCharacters }, config, http, signal) {
+    const limit = requested ?? config.defaultCrawlPages;
     const { id } = (await http.post(
       "/crawl",
       {
@@ -38,7 +39,7 @@ export const extra: Definition = {
         const result = (await http.get(path, signal)) as { status: string; data?: Page[]; next?: string };
         if (result.status === "completed") {
           complete = true;
-          const hits = (result.data ?? []).slice(0, Number(limit)).flatMap((page) => {
+          const hits = (result.data ?? []).slice(0, limit).flatMap((page) => {
             const link = page.metadata?.sourceURL || page.metadata?.url;
             return link ? [{ url: link, title: page.metadata?.title, text: page.markdown }] : [];
           });
