@@ -5,15 +5,13 @@ import type {
   ToolRunRecord,
   ToolsScopeProvider,
 } from "@windline/sdk";
+import { apiBaseUrl, readApiKey, runtimeConfig } from "./config";
 import { catalog, failure, validUrl } from "./tools";
 import { extra } from "./extra";
 import { makeHttp, ProviderError } from "./http";
-import type { openSettings } from "./settings";
-
-type Settings = Awaited<ReturnType<typeof openSettings>>;
 type Active = { controller: AbortController; done: Promise<void> };
 
-export function tools(context: PluginContext, settings: Settings) {
+export function tools(context: PluginContext) {
   const records = new Map<string, ToolRunRecord>();
   const active = new Map<string, Active>();
   const finished: string[] = [];
@@ -28,7 +26,8 @@ export function tools(context: PluginContext, settings: Settings) {
     const invalid = (message: string) => failure("TOOL_INVALID_INPUT", message);
     if (!request || !request.callId || typeof request.callId !== "string") return invalid("Missing call ID.");
     const { name, callId, timeoutMs } = request;
-    const config = settings.current();
+    const configured = context.config.get();
+    const config = runtimeConfig(configured);
     const tool = catalog.get(name);
     if (!tool || (name === extra.name && !config.crawlEnabled)) return failure("TOOL_NOT_FOUND", "Unknown tool.");
     let ownerUserId = request.ownerUserId;
@@ -80,11 +79,11 @@ export function tools(context: PluginContext, settings: Settings) {
     const timer = setTimeout(() => controller.abort("timeout"), Math.min(limit, timeoutMs ?? limit));
     const execute = async (): Promise<ToolResult> => {
       signal.throwIfAborted();
-      const key = await settings.key().catch(() => {
+      const key = await readApiKey(context, configured).catch(() => {
         throw new ProviderError("Could not read the configured API key.");
       });
       signal.throwIfAborted();
-      const text = await tool.execute(input, config, makeHttp(settings.endpoint, key), signal);
+      const text = await tool.execute(input, config, makeHttp(apiBaseUrl(configured), key), signal);
       return { content: [{ type: "text", text }] };
     };
     try {
@@ -122,7 +121,7 @@ export function tools(context: PluginContext, settings: Settings) {
     if (!tool) return null;
     const spec = structuredClone(tool.spec);
     if (name === extra.name) {
-      const config = settings.current();
+      const config = runtimeConfig(context.config.get());
       if (!config.crawlEnabled) return null;
       const props = spec.inputSchema.properties as Record<string, Record<string, unknown>>;
       props.limit.maximum = config.maxCrawlPages;

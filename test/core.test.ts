@@ -12,11 +12,14 @@ test("Core loads the plugin and routes deferred calls to a local API", async () 
   await using tmp = await mkdtempDisposable(join(tmpdir(), "search-core-"));
   const home = tmp.path;
   const requests: string[] = [];
+  const searchBodies: Record<string, unknown>[] = [];
   using server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    fetch(req) {
-      requests.push(new URL(req.url).pathname);
+    async fetch(req) {
+      const path = new URL(req.url).pathname;
+      requests.push(path);
+      if (path === kernel.searchPath) searchBodies.push(await req.json() as Record<string, unknown>);
       return Response.json(kernel.reply);
     },
   });
@@ -33,7 +36,7 @@ test("Core loads the plugin and routes deferred calls to a local API", async () 
     JSON.stringify({
       name: "test-client",
       entry: "index.js",
-      require: ["tools@1", "settings@1"],
+      require: ["tools@1"],
     }),
   );
   let ctx!: PluginContext;
@@ -50,7 +53,6 @@ test("Core loads the plugin and routes deferred calls to a local API", async () 
     const core = await startCore({ home, log() {} });
     try {
       expect(core.rejected).toEqual([]);
-      expect(ctx.scopes.providers("settings@1")).toContain(name);
       const call = (method: string, ...args: unknown[]) => ctx.scopes.call("tools@1", name, method, ...args);
       const specs = (await call("listTools")) as ToolSpec[];
       expect(specs.map((spec) => spec.name)).toEqual(["web_search", "web_fetch", extra.name]);
@@ -60,12 +62,33 @@ test("Core loads the plugin and routes deferred calls to a local API", async () 
       expect(await call("listTools", { tags: ["extract"] })).toEqual([specs[1]!]);
       expect(await call("getTool", extra.name)).toEqual(specs[2]);
       expect(specs[2]?.inputSchema.properties).toMatchObject({ limit: { default: 2, maximum: 4 } });
+      const rootToken = core.getRootCliToken();
+      const config = await ctx.config.describe(rootToken, name);
+      expect(config.schema.properties).toHaveProperty("includeDomains");
+      expect(config.schema.properties).not.toHaveProperty("baseUrl");
+      expect(config.schema.properties).not.toHaveProperty("apiKeyEnv");
+      expect(config.schema.properties).not.toHaveProperty("apiKeySecret");
+      expect(config.values).toMatchObject({ includeDomains: ["example.test"] });
+      expect(config.values).not.toHaveProperty("apiKeyEnv");
+      const committed = await ctx.config.patch(rootToken, name, config.revision, {
+        includeDomains: ["changed.example.test"],
+        defaultCrawlPages: 3,
+      });
+      expect(committed.values).toMatchObject({ includeDomains: ["changed.example.test"] });
+      await expect(ctx.config.patch(rootToken, name, committed.revision, {
+        includeDomains: ["https://example.test/path"],
+      })).rejects.toThrow("hostnames");
+      expect((await ctx.config.describe(rootToken, name)).values.includeDomains).toEqual(["changed.example.test"]);
+      expect(await call("getTool", extra.name)).toMatchObject({
+        inputSchema: { properties: { limit: { default: 3, maximum: 4 } } },
+      });
       const result = (await call("invokeTool", {
         name: "web_search",
         callId: "search",
         input: { query: "test" },
       })) as ToolResult;
       expect(result.content).toEqual([{ type: "text", text: kernel.output }]);
+      expect(searchBodies[0]).toMatchObject({ includeDomains: ["changed.example.test"] });
       await call("invokeTool", {
         name: "web_fetch",
         callId: "fetch",

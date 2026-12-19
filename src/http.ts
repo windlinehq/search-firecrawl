@@ -16,7 +16,7 @@ export function makeHttp(
   request: (url: string, init: RequestInit) => Promise<Response> = fetch,
 ): Http {
   async function send(method: string, path: string, body: unknown, signal: AbortSignal) {
-    if (!key && path.startsWith("/crawl")) throw new ProviderError(`Add a ${provider.label} API key in Settings.`);
+    if (!key && path.startsWith("/crawl")) throw new ProviderError(`Configure a ${provider.label} API key.`);
     let res: Response;
     try {
       res = await request(baseUrl + path, {

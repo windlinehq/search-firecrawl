@@ -1,9 +1,9 @@
-import { SETTINGS_EDITABLE_FIELDS, SETTINGS_EVENT_SCHEMAS, TOOLS_EDITABLE_FIELDS } from "@windline/sdk";
-import type { PluginDefinition, SettingsScopeProvider, ToolsScopeProvider } from "@windline/sdk";
+import type { PluginDefinition, ToolsScopeProvider } from "@windline/sdk";
+import { validateConfig, watchToolConfig } from "./config";
 import { tools } from "./runs";
-import { openSettings } from "./settings";
 
-let state: { tools: ReturnType<typeof tools>; settings: Awaited<ReturnType<typeof openSettings>> } | undefined;
+let state: { tools: ReturnType<typeof tools> } | undefined;
+let stopWatchingConfig: (() => void) | undefined;
 
 // Core binds method descriptors before init, so resolve the live provider on each call.
 function bind<T extends object>(
@@ -23,34 +23,22 @@ function bind<T extends object>(
 }
 
 export default {
+  config: { validate: validateConfig },
   scopes: {
     "tools@1": bind<ToolsScopeProvider>(
       ["listTools", "getTool", "invokeTool", "cancelToolRun", "getToolRun", "listToolRuns"],
       (s) => s.tools.scope,
     ),
-    "settings@1": bind<SettingsScopeProvider>(
-      ["open", "refresh", "change", "save", "discard", "action", "close"],
-      (s) => s.settings.scope,
-    ),
   },
-  editableFields: { ...SETTINGS_EDITABLE_FIELDS, ...TOOLS_EDITABLE_FIELDS },
-  eventSchemas: SETTINGS_EVENT_SCHEMAS,
   async init(context) {
-    const settings = await openSettings(context);
-    state = { settings, tools: tools(context, settings) };
-  },
-  async run({ args }) {
-    if (args.length !== 1 || args[0] !== "migrate-secrets" || !state) {
-      console.error("Usage: windline plugin search-firecrawl migrate-secrets");
-      return 2;
-    }
-    console.log("Migrated credentials:", await state.settings.migrateSecrets());
-    return 0;
+    stopWatchingConfig = watchToolConfig(context);
+    state = { tools: tools(context) };
   },
   async unload() {
     const ready = state;
     state = undefined;
-    ready?.settings.dispose();
+    stopWatchingConfig?.();
+    stopWatchingConfig = undefined;
     await ready?.tools.close();
   },
 } satisfies PluginDefinition;
