@@ -36,21 +36,25 @@ const bounds = {
   extendedTimeoutMs: [1000, 300000],
 } as const;
 
+const DOMAIN_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+const BASE_URL_RE = /^https?:\/\/[^\s]+$/;
+const ENV_NAME_RE = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
+const TRAILING_SLASH = /\/+$/;
+
 function validDomains(value: unknown): boolean {
   if (!Array.isArray(value) || value.length > 100) return false;
-  const label = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
   return value.every((host) =>
     typeof host === "string" &&
     host.length <= 255 &&
-    host.split(".").every((part) => label.test(part)),
+    host.split(".").every((part) => DOMAIN_LABEL.test(part)),
   ) && new Set(value.map((host) => host.toLowerCase())).size === value.length;
 }
 
 function validBaseUrl(value: unknown): value is string {
-  if (typeof value !== "string" || !/^https?:\/\/[^\s]+$/.test(value)) return false;
+  if (typeof value !== "string" || !BASE_URL_RE.test(value)) return false;
   try {
     const url = new URL(value);
-    return ["https:", "http:"].includes(url.protocol) &&
+    return (url.protocol === "https:" || url.protocol === "http:") &&
       !url.username && !url.password && !url.search && !url.hash;
   } catch {
     return false;
@@ -58,6 +62,15 @@ function validBaseUrl(value: unknown): value is string {
 }
 
 const secretReference = /^secret:([^:\s]+)(?::([^:\s]+))?$/;
+
+type ParsedSecretRef = { id: string; provider?: string };
+type CachedConfig = {
+  config: Config;
+  baseUrl?: string;
+  baseUrlInvalid?: boolean;
+  secretRef?: ParsedSecretRef | null;
+};
+const configCache = new WeakMap<ConfigRecord, CachedConfig>();
 
 /** Validate semantic constraints that are more specific than the manifest schema. */
 export function validateConfig(values: ConfigRecord): void {
@@ -87,7 +100,7 @@ export function validateConfig(values: ConfigRecord): void {
     throw new Error("Use an HTTP(S) Firecrawl API URL without credentials, query, or fragment.");
   }
   if (values.apiKeyEnv !== undefined &&
-      (typeof values.apiKeyEnv !== "string" || !/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(values.apiKeyEnv))) {
+      (typeof values.apiKeyEnv !== "string" || !ENV_NAME_RE.test(values.apiKeyEnv))) {
     throw new Error("Use a valid environment variable name for the Firecrawl key.");
   }
   if (values.apiKeySecret !== undefined &&
@@ -110,26 +123,43 @@ function domainList(value: unknown): string[] {
     : [];
 }
 
+function getCached(values: ConfigRecord): CachedConfig {
+  let cached = configCache.get(values);
+  if (cached) return cached;
+  const maxCrawlPages = numberValue(values.maxCrawlPages, defaults.maxCrawlPages);
+  cached = {
+    config: {
+      mode: stringValue(values.mode, defaults.mode),
+      includeDomains: domainList(values.includeDomains),
+      excludeDomains: domainList(values.excludeDomains),
+      crawlEnabled: typeof values.crawlEnabled === "boolean" ? values.crawlEnabled : defaults.crawlEnabled,
+      defaultCrawlPages: Math.min(numberValue(values.defaultCrawlPages, defaults.defaultCrawlPages), maxCrawlPages),
+      maxCrawlPages,
+      numResults: numberValue(values.numResults, defaults.numResults),
+      maxCharacters: numberValue(values.maxCharacters, defaults.maxCharacters),
+      timeoutMs: numberValue(values.timeoutMs, defaults.timeoutMs),
+      extendedTimeoutMs: numberValue(values.extendedTimeoutMs, defaults.extendedTimeoutMs),
+    },
+  };
+  configCache.set(values, cached);
+  return cached;
+}
+
 /** Use explicit fallbacks because Core does not insert JSON Schema defaults. */
 export function runtimeConfig(values: ConfigRecord): Config {
-  const maxCrawlPages = numberValue(values.maxCrawlPages, defaults.maxCrawlPages);
-  return {
-    mode: stringValue(values.mode, defaults.mode),
-    includeDomains: domainList(values.includeDomains),
-    excludeDomains: domainList(values.excludeDomains),
-    crawlEnabled: typeof values.crawlEnabled === "boolean" ? values.crawlEnabled : defaults.crawlEnabled,
-    defaultCrawlPages: Math.min(numberValue(values.defaultCrawlPages, defaults.defaultCrawlPages), maxCrawlPages),
-    maxCrawlPages,
-    numResults: numberValue(values.numResults, defaults.numResults),
-    maxCharacters: numberValue(values.maxCharacters, defaults.maxCharacters),
-    timeoutMs: numberValue(values.timeoutMs, defaults.timeoutMs),
-    extendedTimeoutMs: numberValue(values.extendedTimeoutMs, defaults.extendedTimeoutMs),
-  };
+  return getCached(values).config;
 }
 
 export function apiBaseUrl(values: ConfigRecord): string {
-  const endpoint = stringValue(values.baseUrl, provider.baseUrl).replace(/\/+$/, "");
-  if (!validBaseUrl(endpoint)) throw new Error("Invalid Firecrawl API URL.");
+  const cached = getCached(values);
+  if (cached.baseUrl !== undefined) return cached.baseUrl;
+  if (cached.baseUrlInvalid) throw new Error("Invalid Firecrawl API URL.");
+  const endpoint = stringValue(values.baseUrl, provider.baseUrl).replace(TRAILING_SLASH, "");
+  if (!validBaseUrl(endpoint)) {
+    cached.baseUrlInvalid = true;
+    throw new Error("Invalid Firecrawl API URL.");
+  }
+  cached.baseUrl = endpoint;
   return endpoint;
 }
 
@@ -141,22 +171,29 @@ export async function readApiKey(context: PluginContext, values: ConfigRecord): 
     return process.env[env]?.trim() || undefined;
   }
 
-  if (typeof reference !== "string") throw new Error("Invalid configured secret reference.");
-  const match = secretReference.exec(reference);
-  if (!match) throw new Error("Invalid configured secret reference.");
-  const [, id, selectedProvider] = match;
+  const cached = getCached(values);
+  if (cached.secretRef === undefined) {
+    if (typeof reference !== "string") {
+      cached.secretRef = null;
+    } else {
+      const match = secretReference.exec(reference);
+      cached.secretRef = match ? { id: match[1]!, ...(match[2] ? { provider: match[2] } : {}) } : null;
+    }
+  }
+  const ref = cached.secretRef;
+  if (!ref) throw new Error("Invalid configured secret reference.");
   let providers: string[];
   try {
     providers = context.scopes.providers("secret@1");
   } catch {
     throw new Error("Could not read the configured Firecrawl secret.");
   }
-  const secretProvider = selectedProvider ?? (providers.length === 1 ? providers[0] : undefined);
+  const secretProvider = ref.provider ?? (providers.length === 1 ? providers[0] : undefined);
   if (!secretProvider || !providers.includes(secretProvider)) {
     throw new Error("Could not read the configured Firecrawl secret.");
   }
   try {
-    const result = await context.scopes.call("secret@1", secretProvider, "get", { id }) as { value?: unknown };
+    const result = await context.scopes.call("secret@1", secretProvider, "get", { id: ref.id }) as { value?: unknown };
     if (typeof result.value === "string" && result.value.trim()) return result.value.trim();
   } catch {
     // Provider errors may contain credential details.

@@ -8,6 +8,9 @@ interface Page {
   markdown?: string;
 }
 
+const CRAWL_ID = /^[A-Za-z0-9_-]+$/;
+const ACTIVE_STATUSES = new Set(["scraping", "queued", "pending"]);
+
 export const extra: Definition = {
   name: "web_crawl",
   tags: ["crawl", "website", "links", "documentation", "markdown"],
@@ -30,15 +33,16 @@ export const extra: Definition = {
       },
       signal,
     )) as { id: string };
-    if (typeof id !== "string" || !/^[A-Za-z0-9_-]+$/.test(id))
+    if (typeof id !== "string" || !CRAWL_ID.test(id))
       throw new ProviderError("Missing Firecrawl crawl ID.");
     const path = "/crawl/" + id;
-    let complete = false;
+    let shouldCancel = true;
+    let waitMs = 500;
     try {
       for (;;) {
         const result = (await http.get(path, signal)) as { status: string; data?: Page[]; next?: string };
         if (result.status === "completed") {
-          complete = true;
+          shouldCancel = false;
           const hits = (result.data ?? []).slice(0, limit).flatMap((page) => {
             const link = page.metadata?.sourceURL || page.metadata?.url;
             return link ? [{ url: link, title: page.metadata?.title, text: page.markdown }] : [];
@@ -49,12 +53,15 @@ export const extra: Definition = {
             (result.next ? "\n\nAdditional pages omitted." : "")
           );
         }
-        if (!["scraping", "queued", "pending"].includes(result.status))
+        if (!ACTIVE_STATUSES.has(result.status)) {
+          shouldCancel = false;
           throw new ProviderError("Firecrawl crawl failed.");
-        await delay(1500, undefined, { signal });
+        }
+        await delay(waitMs, undefined, { signal });
+        waitMs = Math.min(4000, Math.round(waitMs * 1.5));
       }
     } finally {
-      if (!complete) await http.cancel(path, AbortSignal.timeout(3000)).catch(() => {});
+      if (shouldCancel) await http.cancel(path, AbortSignal.timeout(3000)).catch(() => {});
     }
   },
 };

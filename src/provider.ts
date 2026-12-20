@@ -75,10 +75,8 @@ export const provider: Provider = {
     return { hits: [...web, ...news] };
   },
   async fetch(req, http) {
-    const hits: Hit[] = [];
-    const failed: string[] = [];
-    await Promise.all(
-      req.urls.map(async (url) => {
+    const outcomes = await Promise.all(
+      req.urls.map(async (url): Promise<{ hit: Hit } | { error: string }> => {
         try {
           const res = (await http.post(
             "/scrape",
@@ -86,14 +84,20 @@ export const provider: Provider = {
             req.signal,
           )) as ScrapeResponse;
           const markdown = res.data?.markdown;
-          if (markdown) hits.push({ title: res.data?.metadata?.title, url, text: markdown });
-          else failed.push(`${url}: no content`);
+          if (markdown) return { hit: { title: res.data?.metadata?.title, url, text: markdown } };
+          return { error: `${url}: no content` };
         } catch (e) {
-          failed.push(`${url}: ${e instanceof Error ? e.message : String(e)}`);
+          return { error: `${url}: ${e instanceof Error ? e.message : String(e)}` };
         }
       }),
     );
-    const order = (h: Hit) => req.urls.indexOf(h.url);
-    return { hits: hits.sort((a, b) => order(a) - order(b)), failed };
+    const hits: Hit[] = [];
+    const failed: string[] = [];
+    for (let i = 0; i < outcomes.length; i++) {
+      const outcome = outcomes[i]!;
+      if ("hit" in outcome) hits.push(outcome.hit);
+      else failed.push(outcome.error);
+    }
+    return { hits, failed };
   },
 };
