@@ -11,6 +11,12 @@ bun ../core/bin/windline.ts plugin install --local "$PWD" --copy
 bun ../core/bin/windline.ts config validate
 ```
 
+## Interactive setup
+
+Run `windline plugin search-firecrawl setup` in a terminal. Choose a credential source, set the default search mode and result count, then review and confirm the changes. Use `windline plugin search-firecrawl setup --help` for help.
+
+Set `FIRECRAWL_API_KEY` in the Windline service environment and restart the service, or choose an existing `secret@1` reference. Only the variable name or the reference is stored in `config.toml`. Updating file-only settings from setup requires a Core version with CLI setup support. On older Core, use the operator settings below.
+
 ## Credentials and permissions
 
 Set `FIRECRAWL_API_KEY` in the Windline service environment, or set `apiKeySecret` in this plugin's `config.toml` section to a `secret@1` reference such as `secret:ID:PROVIDER`. A configured secret reference takes priority over the environment variable. The plugin reads the key for each operation and does not put the key in config values, tool inputs, or run records. There is no local plaintext key store.
