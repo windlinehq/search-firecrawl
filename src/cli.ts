@@ -46,9 +46,10 @@ export async function run({ args: input, cli, context, token, userId, setupConfi
     const env = typeof apiKeyEnv === "string" ? apiKeyEnv : provider.keyEnv;
     io.out(`The environment variable for this plugin is ${cli.terminalLine(env)}.`);
     if (apiKeySecret) io.out("A configured Windline secret reference takes priority over the environment.");
+    const providers = context.scopes.providers("secret@1");
     const sources: CliChoice[] = [{ value: "keep", label: "Keep the current credential source" }];
     if (setupConfig) sources.push({ value: "env", label: "Use an environment variable" });
-    if (setupConfig) sources.push({ value: "reference", label: "Use an existing Windline secret reference" });
+    if (setupConfig && providers.length) sources.push({ value: "reference", label: "Use an existing Windline secret reference" });
     if (!setupConfig) {
       io.out("Update Windline Core to edit file-only credential settings here.");
       io.out(`You can also set apiKeyEnv or apiKeySecret under [${context.name}] in config.toml.`);
@@ -65,7 +66,13 @@ export async function run({ args: input, cli, context, token, userId, setupConfi
       io.out(`Set ${cli.terminalLine(selected)} in the Windline service environment and restart the service.`);
     } else if (source === "reference") {
       reference = (await prompts.password("Windline secret reference (secret:<id>:<provider>)", {
-        validate: value => secretReference.test(value.trim()) ? undefined : "Enter a Windline secret reference.",
+        validate(value) {
+          const ref = value.trim();
+          if (!secretReference.test(ref)) return "Enter a Windline secret reference.";
+          const backend = ref.split(":")[2];
+          if (backend && !providers.includes(backend)) return "Choose an installed provider: " + providers.join(", ") + ".";
+          if (!backend && providers.length > 1) return "Include the provider name in the reference.";
+        },
       })).trim();
       io.out("The plugin needs read access to the referenced secret.");
     } else if (source === "keep" && !apiKeySecret) {
